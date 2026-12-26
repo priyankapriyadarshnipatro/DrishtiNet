@@ -1,4 +1,4 @@
-﻿import json
+import json
 import math
 import time
 from pathlib import Path
@@ -46,13 +46,17 @@ def check_conflicts(now: float) -> list[dict]:
             vrad = math.radians(v["heading"])
             vvx, vvy = v["speed"] * math.sin(vrad), v["speed"] * math.cos(vrad)
 
+            now_dist = math.hypot(cx - vx, cy - vy)
+            if now_dist < 0.5 and c["speed"] < 0.5 and v["speed"] < 0.5:
+                continue
+
             for step in range(1, 6):
                 t = step * 0.5
                 dist = math.hypot(
                     (cx + cvx * t) - (vx + vvx * t),
                     (cy + cvy * t) - (vy + vvy * t),
                 )
-                if dist < 5.0:
+                if dist < 5.0 and dist <= now_dist + 0.5:
                     key = f"{cid}->{vid}"
                     cooldowns = c.setdefault("cooldowns", {})
                     if now - cooldowns.get(key, 0.0) > COOLDOWN_SEC:
@@ -71,33 +75,59 @@ def check_conflicts(now: float) -> list[dict]:
     return alerts
 
 
+PEER_TTL_SEC = 5.0
+
+
+def prune_stale_peers(now: float) -> None:
+    stale = [k for k, v in peers.items() if (now - v["ts"]) > PEER_TTL_SEC]
+    for k in stale:
+        peers.pop(k, None)
+        sockets.pop(k, None)
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     uid = None
+    is_viewer = False
     try:
         while True:
             msg = json.loads(await ws.receive_text())
             if msg.get("type") == "viewer":
+                is_viewer = True
                 viewers.add(ws)
+                prune_stale_peers(time.time())
                 await ws.send_text(json.dumps({"type": "state", "peers": peers}))
                 continue
 
-            uid = msg["id"]
+            uid = str(msg["id"]).strip()
+            if not uid:
+                continue
+
+            old_ws = sockets.get(uid)
+            if old_ws and old_ws is not ws:
+                sockets.pop(uid, None)
+
             sockets[uid] = ws
             prev_cooldowns = peers.get(uid, {}).get("cooldowns", {})
+            now = time.time()
             peers[uid] = {
-                "role": msg["role"],
+                "role": msg.get("role", "car"),
                 "lat": float(msg["lat"]),
                 "lng": float(msg["lng"]),
                 "speed": float(msg.get("speed", 0.0)),
                 "heading": float(msg.get("heading", 0.0)),
-                "ts": time.time(),
+                "ts": now,
                 "cooldowns": prev_cooldowns,
             }
 
-            alerts = check_conflicts(time.time())
-            tick_payload = json.dumps({"type": "tick", "peers": peers, "alerts": alerts})
+            prune_stale_peers(now)
+            alerts = check_conflicts(now)
+            safe_peers = {
+                k: {kk: vv for kk, vv in v.items() if kk != "cooldowns"}
+                for k, v in peers.items()
+            }
+            tick_payload = json.dumps({"type": "tick", "peers": safe_peers, "alerts": alerts})
 
             for vws in list(viewers):
                 try:
@@ -111,10 +141,13 @@ async def ws_endpoint(ws: WebSocket):
                     try:
                         await car_ws.send_text(json.dumps({"type": "alert", "alert": alert}))
                     except Exception:
-                        pass
+                        sockets.pop(alert["car"], None)
     except WebSocketDisconnect:
-        viewers.discard(ws)
-        if uid:
+        pass
+    finally:
+        if is_viewer:
+            viewers.discard(ws)
+        if uid and sockets.get(uid) is ws:
             sockets.pop(uid, None)
             peers.pop(uid, None)
 
