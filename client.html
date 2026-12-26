@@ -24,11 +24,29 @@
   <input id="uid" value="node-1" />
   <button id="startBtn">Start Broadcasting</button>
   <button id="testVoice" style="background:#1f6feb;">Test Voice Alert</button>
+  <button type="button" id="stepDemo" style="background:#6e40c9;" onclick="nudgeToward(18.8083, 82.7083, 5);">
+    Step Closer (Demo)
+  </button>
   <div id="banner"></div>
   <p class="muted" id="info">Idle</p>
 
   <script>
-    let ws, timer, heading = 0, speed = 0, lat = 20.2961, lng = 85.8245;
+    let ws, timer, heading = 0, speed = 0, lat = 18.8083, lng = 82.7083;
+let demoMode = false;
+
+function nudgeToward(targetLat, targetLng, meters = 5) {
+  demoMode = true;
+  const dLat = (targetLat - lat) || 0.00004;
+  const dLng = (targetLng - lng) || 0.00004;
+  const norm = Math.hypot(dLat, dLng) || 1;
+  const step = meters / 111000;
+  lat += (dLat / norm) * step;
+  lng += (dLng / norm) * step;
+  speed = 4.0; // m/s so projected vectors show motion
+  if (typeof sendTelemetry === "function") {
+    sendTelemetry();
+  }
+}
     const banner = document.getElementById("banner");
     const info = document.getElementById("info");
 
@@ -54,9 +72,11 @@
       });
       if ("geolocation" in navigator) {
         navigator.geolocation.watchPosition((pos) => {
-          lat = pos.coords.latitude;
-          lng = pos.coords.longitude;
-          if (typeof pos.coords.speed === "number" && pos.coords.speed >= 0) speed = pos.coords.speed;
+          if (!demoMode) {
+  lat = pos.coords.latitude;
+  lng = pos.coords.longitude;
+  if (typeof pos.coords.speed === "number" && pos.coords.speed >= 0) speed = pos.coords.speed;
+}
         }, () => {}, { enableHighAccuracy: true });
       }
 
