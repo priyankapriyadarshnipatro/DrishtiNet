@@ -1,0 +1,111 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>DrishtiNet Radar</title>
+  <style>
+    body { margin: 0; background: #0d1117; color: #e6edf3; font-family: system-ui, sans-serif; }
+    header { padding: 12px 18px; display: flex; gap: 20px; align-items: center; background: #161b22; border-bottom: 1px solid #30363d; }
+    .metric b { color: #58a6ff; }
+    #wrap { display: flex; height: calc(100vh - 54px); }
+    canvas { flex: 1; background: #0b0f14; }
+    aside { width: 300px; padding: 14px; border-left: 1px solid #30363d; overflow: auto; }
+    .alert { padding: 8px 10px; margin-bottom: 8px; border-radius: 6px; background: #3d1214; border: 1px solid #f85149; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>DrishtiNet</strong>
+    <span class="metric">Peers: <b id="peerCount">0</b></span>
+    <span class="metric">Alerts/min: <b id="apm">0</b></span>
+    <span class="metric">Status: <b id="status">Connecting...</b></span>
+  </header>
+  <div id="wrap">
+    <canvas id="radar"></canvas>
+    <aside>
+      <h3>Live TTC Alerts</h3>
+      <div id="alerts"></div>
+    </aside>
+  </div>
+  <script>
+    const canvas = document.getElementById("radar");
+    const ctx = canvas.getContext("2d");
+    const alertsEl = document.getElementById("alerts");
+    const alertTimes = [];
+    let latestPeers = {};
+    let activeAlerts = [];
+
+    function resize() {
+      canvas.width = canvas.clientWidth;
+      canvas.height = canvas.clientHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onopen = () => {
+      document.getElementById("status").textContent = "Live";
+      ws.send(JSON.stringify({ type: "viewer" }));
+    };
+    ws.onclose = () => (document.getElementById("status").textContent = "Disconnected");
+
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.peers) latestPeers = msg.peers;
+      if (msg.alerts && msg.alerts.length) {
+        const now = Date.now();
+        for (const a of msg.alerts) {
+          alertTimes.push(now);
+          activeAlerts = [{ ...a, at: now }, ...activeAlerts].slice(0, 20);
+          const div = document.createElement("div");
+          div.className = "alert";
+          div.textContent = `${a.car} ← ${a.role} (${a.bearing}) in ${a.ttc}s (${a.dist}m)`;
+          alertsEl.prepend(div);
+        }
+      }
+      draw();
+    };
+
+    function draw() {
+      const entries = Object.entries(latestPeers);
+      document.getElementById("peerCount").textContent = entries.length;
+      const cutoff = Date.now() - 60000;
+      while (alertTimes.length && alertTimes[0] < cutoff) alertTimes.shift();
+      document.getElementById("apm").textContent = alertTimes.length;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!entries.length) return;
+
+      const ref = entries[0][1];
+      const scale = 8; // pixels per meter
+      const cx = canvas.width / 2;
+      const cy = canvas.height / 2;
+
+      for (const [id, p] of entries) {
+        const x = cx + (p.lng - ref.lng) * 111320 * Math.cos(ref.lat * Math.PI / 180) * scale;
+        const y = cy - (p.lat - ref.lat) * 110540 * scale;
+        const rad = ((p.heading || 0) - 90) * Math.PI / 180;
+
+        // 2.5s prediction line
+        const distPx = (p.speed || 0) * 2.5 * scale;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(rad) * distPx, y + Math.sin(rad) * distPx);
+        ctx.strokeStyle = p.role === "car" ? "#58a6ff" : "#3fb950";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(x, y, 9, 0, Math.PI * 2);
+        ctx.fillStyle = p.role === "car" ? "#58a6ff" : "#3fb950";
+        ctx.fill();
+
+        ctx.fillStyle = "#e6edf3";
+        ctx.font = "12px system-ui";
+        ctx.fillText(`${id} (${p.role})`, x + 12, y + 4);
+      }
+    }
+  </script>
+</body>
+</html>

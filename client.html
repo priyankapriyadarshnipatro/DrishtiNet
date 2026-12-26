@@ -1,0 +1,87 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DrishtiNet Node</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 20px; background: #0d1117; color: #e6edf3; }
+    select, input, button { width: 100%; padding: 14px; margin: 8px 0; font-size: 16px; border-radius: 8px; border: 1px solid #30363d; }
+    button { background: #238636; color: #fff; border: none; font-weight: 600; }
+    #banner { margin-top: 16px; padding: 18px; border-radius: 10px; display: none; background: #da3633; font-size: 20px; font-weight: 700; text-align: center; }
+    .muted { color: #8b949e; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h2>DrishtiNet Node</h2>
+  <label>Role</label>
+  <select id="role">
+    <option value="car">Car / Truck</option>
+    <option value="bike">Two-Wheeler</option>
+    <option value="pedestrian">Pedestrian</option>
+  </select>
+  <label>Device ID</label>
+  <input id="uid" value="node-1" />
+  <button id="startBtn">Start Broadcasting</button>
+  <button id="testVoice" style="background:#1f6feb;">Test Voice Alert</button>
+  <div id="banner"></div>
+  <p class="muted" id="info">Idle</p>
+
+  <script>
+    let ws, timer, heading = 0, speed = 0, lat = 20.2961, lng = 85.8245;
+    const banner = document.getElementById("banner");
+    const info = document.getElementById("info");
+
+    function speak(text) {
+      banner.textContent = text;
+      banner.style.display = "block";
+      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      if ("speechSynthesis" in window) {
+        speechSynthesis.cancel();
+        speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+      }
+      setTimeout(() => (banner.style.display = "none"), 2500);
+    }
+
+    document.getElementById("testVoice").onclick = () => speak("Left blind spot, rider in 1.5 seconds");
+
+    document.getElementById("startBtn").onclick = async () => {
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+        await DeviceOrientationEvent.requestPermission().catch(() => {});
+      }
+      window.addEventListener("deviceorientation", (e) => {
+        if (typeof e.alpha === "number") heading = (360 - e.alpha) % 360;
+      });
+      if ("geolocation" in navigator) {
+        navigator.geolocation.watchPosition((pos) => {
+          lat = pos.coords.latitude;
+          lng = pos.coords.longitude;
+          if (typeof pos.coords.speed === "number" && pos.coords.speed >= 0) speed = pos.coords.speed;
+        }, () => {}, { enableHighAccuracy: true });
+      }
+
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onopen = () => {
+        info.textContent = "Connected — sending telemetry";
+        clearInterval(timer);
+        timer = setInterval(() => {
+          if (ws.readyState !== 1) return;
+          ws.send(JSON.stringify({
+            id: document.getElementById("uid").value || "node-1",
+            role: document.getElementById("role").value,
+            lat, lng, speed, heading
+          }));
+        }, 250);
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "alert" && msg.alert) {
+          const a = msg.alert;
+          speak(`${a.bearing} blind spot, ${a.role} in ${a.ttc} seconds`);
+        }
+      };
+    };
+  </script>
+</body>
+</html>
